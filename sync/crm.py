@@ -60,8 +60,8 @@ class CRM:
     def list_accounts(self, **filters):
         return self._list("/accounts", filters)
 
-    def list_contacts(self):
-        return self._list("/contacts")
+    def list_contacts(self, **filters):
+        return self._list("/contacts", filters)
 
     def get_account(self, account_id):
         return self._request("GET", f"/accounts/{account_id}").json()
@@ -84,3 +84,6 @@ class CRM:
 
     def update_account(self, account_id, fields):
         return self._write("PATCH", f"/accounts/{account_id}", fields)
+
+    def update_contact(self, contact_id, fields):
+        return self._write("PATCH", f"/contacts/{contact_id}", fields)

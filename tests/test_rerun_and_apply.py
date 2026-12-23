@@ -16,10 +16,10 @@ def approve_all(store, crm):
 
 def test_second_run_proposes_nothing_new(run_pipeline, store):
     first = run_pipeline()
-    assert first["queue"]["new"] == 30
+    assert first["queue"]["new"] == 32
     second = run_pipeline()
-    assert second["queue"] == {"new": 0, "still_pending": 30, "already_decided": 0, "reopened": 0, "superseded": 0}
-    assert len(store.proposals(("pending",))) == 30
+    assert second["queue"] == {"new": 0, "still_pending": 32, "already_decided": 0, "reopened": 0, "superseded": 0}
+    assert len(store.proposals(("pending",))) == 32
 
 
 def test_rejected_proposal_is_not_proposed_again(run_pipeline, store):
@@ -29,7 +29,7 @@ def test_rejected_proposal_is_not_proposed_again(run_pipeline, store):
     stats = run_pipeline()
     assert stats["queue"]["new"] == 0 and stats["queue"]["already_decided"] == 1
     assert store.proposal(rejected["id"])["status"] == "rejected"
-    assert len(store.proposals(("pending",))) == 29
+    assert len(store.proposals(("pending",))) == 31
 
 
 def test_approving_everything_converges_to_a_clean_crm(run_pipeline, store, crm, accounts):
@@ -61,6 +61,23 @@ def test_approving_everything_converges_to_a_clean_crm(run_pipeline, store, crm,
     assert len(current) == 35
     # 6 created: 4 with no account before + 2 change-of-ownership.
     assert sum(a["created_by_candidate"] for a in live.values()) == 6
+    # No active contact is left behind on an account that was retired as a duplicate.
+    retired = {a["account_id"] for a in live.values() if a["duplicate_of_account"]}
+    assert len(retired) == 7
+    assert not [c for c in crm.list_contacts() if c["account_id"] in retired]
+    # The PO Box is still the billing address; the physical address is now in the note.
+    ashtabula = live[by_name(accounts, "Bellhaven of Ashtabula")["account_id"]]
+    assert ashtabula["billing_street"] == "PO Box 517" and "3156 W Prospect Rd" in ashtabula["note"]
+
+
+def test_contact_move_still_proposed_if_the_duplicate_was_approved_first(run_pipeline, store, crm):
+    run_pipeline()
+    for proposal in store.proposals(("pending",)):
+        if proposal["kind"] == "mark_duplicate":
+            store.set_status(proposal["id"], "applied", by="test", result=applier.apply(crm, store, proposal))
+    stats = run_pipeline()
+    assert stats["findings_by_kind"].get("move_contact") == 1
+    assert [p["kind"] for p in store.proposals(("pending",))].count("move_contact") == 1
 
 
 def test_stale_proposal_is_refused(run_pipeline, store, crm, accounts):

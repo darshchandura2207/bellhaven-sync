@@ -37,6 +37,7 @@ class LocationMatch:
     matches: list                  # Candidates, survivor first
     lookalikes: list
     tie_break_used: bool = False   # survivor chosen only by the last-resort rule
+    shared_survivor: bool = False  # another website location resolved to the same account
 
 
 @dataclass
@@ -161,6 +162,16 @@ def match_all(locations, accounts, contacts, operator_parent_id):
         lookalikes.sort(key=lambda cand: (-cand.checks["name_sim"], cand.account["account_id"]))
         results.append(LocationMatch(location, matches, lookalikes[:3], tie))
         matched_ids.update(cand.account["account_id"] for cand in matches)
+
+    # Two website locations at one address would both claim the same account.
+    claims = {}
+    for lm in results:
+        if lm.matches:
+            claims.setdefault(lm.matches[0].account["account_id"], []).append(lm)
+    for claimants in claims.values():
+        if len(claimants) > 1:
+            for lm in claimants:
+                lm.shared_survivor = True
 
     # Accounts under the operator's parent that no website location matched.
     unlisted = []

@@ -36,7 +36,7 @@ def check_sop(crm, payload, live):
     """Hard guard, independent of how the proposal was built."""
     for step in payload["steps"]:
         if step["op"] != "update" or step["account_id"] == "$created":
-            continue
+            continue  # creates and contact moves never change an account's parent
         account = live.get(step["account_id"]) or crm.get_account(step["account_id"])
         if "parent_id" in step["fields"] and billing_locked(account):
             raise SOPViolation(
@@ -91,6 +91,17 @@ def apply(crm, store, proposal):
             result["created_id"] = account["account_id"]
             result["written"].append({"account_id": account["account_id"], "name": account["name"],
                                       "action": "already existed, reused" if existing else "created"})
+        elif step["op"] == "update_contact":
+            contact_id, target = step["contact_id"], step["fields"]["account_id"]
+            if any(c["contact_id"] == contact_id for c in crm.list_contacts(account_id=target)):
+                pass  # already moved (retry, or someone did it by hand)
+            elif not any(c["contact_id"] == contact_id for c in crm.list_contacts(account_id=step["from_account_id"])):
+                raise StaleProposal("The contact is no longer on the duplicate account. Run the pipeline again.")
+            else:
+                crm.update_contact(contact_id, step["fields"])
+                if not any(c["contact_id"] == contact_id for c in crm.list_contacts(account_id=target)):
+                    raise CRMError(f"CRM accepted the contact move but contact {contact_id} is not on account {target}")
+            result["written"].append({"account_id": target, "name": live[target]["name"], "action": "contact moved to"})
         else:
             account_id = result["created_id"] if step["account_id"] == "$created" else step["account_id"]
             fields = {k: (result["created_id"] if v == "$created" else v) for k, v in step["fields"].items()}
@@ -98,7 +109,8 @@ def apply(crm, store, proposal):
                 current = (live.get(account_id) or crm.get_account(account_id)).get("note") or ""
                 if step["append_note"] not in current:
                     fields["note"] = (current + " | " if current else "") + step["append_note"]
-            crm.update_account(account_id, fields)
+            if fields:
+                crm.update_account(account_id, fields)
             # Trust but verify: read the account back and confirm the change landed.
             account = crm.get_account(account_id)
             wrong = {k: account.get(k) for k, v in fields.items() if account.get(k) != v}

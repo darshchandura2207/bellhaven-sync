@@ -23,6 +23,8 @@ KIND_LABELS = {
     "mark_duplicate": "Duplicate",
     "fix_field": "Field fix",
     "flag_not_on_website": "Not on website",
+    "move_contact": "Move contact",
+    "add_note": "Add note",
 }
 OPEN_STATUSES = ("pending", "failed", "stale")
 

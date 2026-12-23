@@ -9,7 +9,7 @@ Discovery is link-based, not just "walk the directory pages":
 """
 import re
 from dataclasses import dataclass, asdict, field
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -49,7 +49,7 @@ def _detail_slugs(html):
     soup = BeautifulSoup(html, "html.parser")
     slugs = []
     for a in soup.find_all("a", href=True):
-        m = DETAIL_LINK.match(a["href"].split("?")[0])
+        m = DETAIL_LINK.match(urlparse(a["href"]).path)  # works for relative and absolute links
         if m and m.group(1) not in slugs:
             slugs.append(m.group(1))
     return slugs
@@ -125,13 +125,17 @@ def scrape(site_url, session=None):
             break
         url = _next_page(html, url)
 
-    # 2. Other pages that link to communities.
+    # 2. Other pages that link to communities. Their text is kept too: the About
+    #    page names the operators Bellhaven acquired, which is evidence for the matcher.
     home_html = _get(session, site_url + "/")
     collect(home_html)
+    about_html = ""
     try:
-        collect(_get(session, site_url + "/about"))
+        about_html = _get(session, site_url + "/about")
+        collect(about_html)
     except requests.RequestException as exc:
         warnings.append(f"about page not read: {exc}")
+    site_text = " ".join(BeautifulSoup(html, "html.parser").get_text(" ", strip=True) for html in (home_html, about_html) if html)
     m = re.search(r"serve\s+(\d+)\s+communities", home_html)
     home_count = int(m.group(1)) if m else None
 
@@ -150,6 +154,7 @@ def scrape(site_url, session=None):
         "home_page_count": home_count,
         "found": len(locations),
         "not_in_directory": [s for s in slugs if s not in in_directory],
+        "site_text": site_text,
         "warnings": warnings,
     }
 

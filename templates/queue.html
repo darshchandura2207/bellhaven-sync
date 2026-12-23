@@ -5,7 +5,7 @@
     Last run {{ last_run.started_at }}
     {% if last_run.status == 'ok' %}
       · {{ last_run.stats.scrape.found }} website locations · {{ last_run.stats.crm_accounts }} CRM accounts
-      · {{ last_run.stats.verified_count }} confident matches needing no change
+      · {{ last_run.stats.verified_count }} locations whose account is already correct
     {% else %}<b class="bad">· {{ last_run.status }}: {{ last_run.stats.error }}</b>{% endif %}
   {% else %}No run yet. Press "Run pipeline now".{% endif %}
 </section>

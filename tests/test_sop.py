@@ -38,6 +38,9 @@ def test_facility_sold_to_another_operator_links_to_the_existing_account(proposa
     old, millstone = by_name(accounts, "Bellhaven of Sandusky"), by_name(accounts, "Millstone Care of Sandusky")
     link = find(proposals, account=old)
     assert len(link) == 1 and link[0]["kind"] == "chow_link"
+    # Who bought from whom is inferred from the website, so it is not presented as certain.
+    assert link[0]["confidence"] == "medium"
+    assert any("Millstone Health Partners is not named on the Bellhaven Senior Living website" in line for line in link[0]["evidence"])
     assert link[0]["steps"] == [{"op": "update", "account_id": old["account_id"],
                                  "fields": {"chow_current_account": millstone["account_id"]}}]
 

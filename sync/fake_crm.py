@@ -47,8 +47,8 @@ class FakeCRM:
             ])
         return [copy.deepcopy(a) for a in self.accounts if keep(a)]
 
-    def list_contacts(self):
-        return copy.deepcopy(self.contacts)
+    def list_contacts(self, account_id=None):
+        return [copy.deepcopy(c) for c in self.contacts if not account_id or c["account_id"] == account_id]
 
     def get_account(self, account_id):
         for a in self.accounts:
@@ -93,3 +93,14 @@ class FakeCRM:
                 self._log("PATCH", f"/accounts/{account_id}", fields, 200, account)
                 return copy.deepcopy(account)
         raise CRMError(f"PATCH /accounts/{account_id} -> 404", 404)
+
+    def update_contact(self, contact_id, fields):
+        if fields.get("account_id") and not any(a["account_id"] == fields["account_id"] for a in self.accounts):
+            raise CRMError(f"422: account {fields['account_id']} does not exist", 422)
+        for contact in self.contacts:
+            if contact["contact_id"] == contact_id:
+                contact.update(fields)
+                self._save()
+                self._log("PATCH", f"/contacts/{contact_id}", fields, 200, contact)
+                return copy.deepcopy(contact)
+        raise CRMError(f"PATCH /contacts/{contact_id} -> 404", 404)

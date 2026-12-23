@@ -92,7 +92,7 @@ class Store:
                                 (payload, run_id, p["title"], p["confidence"], row["id"]))
                 counts["still_pending"] += 1
         # Pending items this run did not produce are no longer true: withdraw them.
-        cur = self.db.execute("UPDATE proposals SET status='superseded' WHERE status IN ('pending', 'stale') AND last_run<?", (run_id,))
+        cur = self.db.execute("UPDATE proposals SET status='superseded' WHERE status IN ('pending', 'stale', 'failed') AND last_run<?", (run_id,))
         counts["superseded"] = cur.rowcount
         self.db.commit()
         return counts

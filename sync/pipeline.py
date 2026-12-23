@@ -30,11 +30,38 @@ def find_operator(accounts, operator_name):
     return parents[0]
 
 
-def analyse(locations, accounts, contacts, operator_name=config.OPERATOR_NAME, today=None):
+# Words that end a parent company's distinctive name ("Cedar Trail Communities" -> "Cedar Trail").
+COMPANY_SUFFIXES = {"communities", "group", "healthcare", "health", "partners", "eldercare", "care", "senior", "living"}
+
+
+def predecessor_parents(accounts, operator, site_text):
+    """Parent companies in the CRM that the operator's own website mentions by name.
+
+    Bellhaven's About page says which operators' communities joined it. That
+    tells us which "wrong parent" records are expected leftovers of a known deal.
+    """
+    text = " ".join((site_text or "").lower().split())
+    found = set()
+    for account in accounts:
+        if not account["name"].endswith("(Parent Account)") or account["account_id"] == operator["account_id"]:
+            continue
+        name = proposal_builder.clean_parent(account["name"])
+        core = []
+        for word in name.lower().split():
+            if word in COMPANY_SUFFIXES and core:
+                break
+            core.append(word)
+        if core and " ".join(core) in text:
+            found.add(name)
+    return found
+
+
+def analyse(locations, accounts, contacts, operator_name=config.OPERATOR_NAME, today=None, site_text=""):
     """Pure function: same inputs, same proposals. This is what the tests call."""
     operator = find_operator(accounts, operator_name)
     result = matcher.match_all(locations, accounts, contacts, operator["account_id"])
-    return proposal_builder.build(result, operator, today or date.today().isoformat())
+    return proposal_builder.build(result, operator, today or date.today().isoformat(), accounts=accounts,
+                                  contacts=contacts, predecessors=predecessor_parents(accounts, operator, site_text))
 
 
 def run(store, crm=None, session=None, dry_run=False):
@@ -55,7 +82,7 @@ def run(store, crm=None, session=None, dry_run=False):
 
         crm = crm or make_crm()
         accounts, contacts = crm.list_accounts(), crm.list_contacts()
-        new_proposals, verified = analyse(locations, accounts, contacts)
+        new_proposals, verified = analyse(locations, accounts, contacts, site_text=scrape_stats.pop("site_text", ""))
 
         stats.update({
             "crm_accounts": len(accounts), "crm_contacts": len(contacts),
@@ -95,7 +122,7 @@ def summary_text(stats):
         lines.append(f"  warning: {warning}")
     lines += [
         f"CRM accounts read         : {stats.get('crm_accounts')}",
-        f"Confident matches, no change needed: {stats.get('verified_count')}",
+        f"Locations whose CRM account is already correct: {stats.get('verified_count')}",
         f"Findings this run         : {stats.get('findings')}  {stats.get('findings_by_kind', {})}",
     ]
     queue = stats.get("queue")

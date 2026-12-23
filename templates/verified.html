@@ -2,7 +2,7 @@
 {% block title %}Verified matches{% endblock %}
 {% block body %}
 <h1>Verified matches</h1>
-<p class="muted">Website locations matched to a CRM account with nothing to change. No action needed; listed so a reviewer can spot-check the matching.{% if run %} From the run at {{ run.started_at }}.{% endif %}</p>
+<p class="muted">Website locations whose CRM account is already correct: right parent, right name, right address. No action needed; listed so a reviewer can spot-check the matching.{% if run %} From the run at {{ run.started_at }}.{% endif %}</p>
 <table class="changes wide">
   <tr><th>Website location</th><th>CRM account</th><th>Why it is a match</th></tr>
   {% for m in matches %}

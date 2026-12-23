@@ -12,6 +12,8 @@ import json
 from . import normalize as nz
 from .matcher import has_billing_history
 
+PHYSICAL_ADDRESS_MARK = "Physical address per operator website:"
+
 # Website wording -> CRM care_type picklist value.
 CARE_TYPE_MAP = {
     "assisted living": "Assisted Living",
@@ -87,15 +89,37 @@ def new_account_fields(location, operator, note):
     }
 
 
-def build(result, operator, today):
-    """Return (proposals, verified). `verified` are confident matches needing nothing."""
+def clean_parent(name):
+    return (name or "").replace(" (Parent Account)", "").strip()
+
+
+def _lineage(parent_name, predecessors, op_name):
+    """One evidence line about whether the operator's own website names this parent company."""
+    parent = clean_parent(parent_name)
+    if not parent or parent == op_name:
+        return None
+    if parent in predecessors:
+        return (f"{parent} is named on the {op_name} website (About page) as an operator whose communities "
+                f"joined {op_name}, which supports a change of ownership")
+    return f"{parent} is not mentioned anywhere on the {op_name} website"
+
+
+def build(result, operator, today, accounts=(), contacts=(), predecessors=()):
+    """Return (proposals, verified).
+
+    `verified` are locations whose CRM account is correct as it stands.
+    `predecessors` are parent companies the operator's own website names (for
+    example as acquired). They are used as evidence only, never to decide a match.
+    """
     proposals, verified = [], []
-    op_id, op_name = operator["account_id"], operator["name"].replace(" (Parent Account)", "")
+    retired = {}  # duplicate account id -> surviving account (for moving contacts)
+    predecessors = set(predecessors)
+    op_id, op_name = operator["account_id"], clean_parent(operator["name"])
 
     for lm in result.locations:
         loc = lm.location
         if not lm.matches:
-            proposals.append(_create(lm, operator, op_name, today))
+            proposals.append(_create(lm, operator, op_name, today, predecessors))
             continue
 
         survivor = lm.matches[0]
@@ -106,44 +130,83 @@ def build(result, operator, today):
         # --- ownership (parent) -------------------------------------------
         if acct["parent_id"] != op_id:
             if billing_locked(acct):
-                proposals.append(_chow_new(lm, survivor, operator, op_name, today))
+                proposals.append(_chow_new(lm, survivor, operator, op_name, today, predecessors))
                 survivor_is_replaced = True
             else:
-                proposals.append(_fix_parent(lm, survivor, operator, op_name, today))
+                proposals.append(_fix_parent(lm, survivor, operator, op_name, today, predecessors))
 
         # --- field fixes (skipped when billing wants the account left alone)
         if not survivor_is_replaced:
             proposals.extend(_field_fixes(lm, survivor, today))
 
+        survivor_is_correct = len(proposals) == before
+
         # --- extra accounts for the same facility --------------------------
         for other in lm.matches[1:]:
             if survivor_is_replaced:
                 continue  # wait until the new account exists; the next run handles these
+            extra = [line for line in [_lineage(other.account["parent_name"], predecessors, op_name)] if line]
             if billing_locked(other.account):
-                proposals.append(_chow_link(other.account, acct, loc, today, other.evidence))
+                proposals.append(_chow_link(other.account, acct, loc, today, other.evidence + extra))
             else:
-                proposals.append(_duplicate(other.account, acct, loc, today, other.evidence, tie=lm.tie_break_used))
+                proposals.append(_duplicate(other.account, acct, loc, today, other.evidence + extra, tie=lm.tie_break_used))
+                retired[other.account["account_id"]] = acct
 
-        if len(proposals) == before:
+        # --- two website locations resolved to the same account (shared campus?)
+        if lm.shared_survivor:
+            for p in proposals[before:]:
+                p["confidence"] = "medium"
+                p["evidence"].append("Another website location resolves to this same CRM account (same street address). "
+                                     "This may be one campus with two communities. Check before approving.")
+
+        if survivor_is_correct:
             verified.append({"slug": loc.slug, "location_name": loc.name, "account_id": acct["account_id"],
                              "account_name": acct["name"], "evidence": survivor.evidence,
-                             "note": _verified_note(loc, survivor)})
+                             "note": _verified_note(loc, survivor, len(lm.matches) - 1)})
 
     for account, successor in result.unlisted:
         if account["status"] != "Active":
             continue  # already flagged or inactive: nothing new to say
+        # The direction of the sale is inferred (the operator stopped listing it and
+        # another parent has an account at the address), so these are medium confidence.
+        evidence = _successor_evidence(account, successor, op_name, predecessors) if successor else None
         if successor and billing_locked(account):
-            proposals.append(_chow_link(account, successor, None, today, _successor_evidence(account, successor, op_name)))
+            proposals.append(_chow_link(account, successor, None, today, evidence, confidence="medium"))
         elif successor:
-            proposals.append(_duplicate(account, successor, None, today, _successor_evidence(account, successor, op_name)))
+            proposals.append(_duplicate(account, successor, None, today, evidence, tie=False, confidence="medium"))
+            retired[account["account_id"]] = successor
         else:
             proposals.append(_not_on_website(account, op_name, today))
+
+    # --- contacts stranded on a duplicate that is being (or was) retired ---
+    by_id = {a["account_id"]: a for a in accounts}
+    for account in accounts:
+        if account.get("duplicate_of_account") in by_id:
+            retired.setdefault(account["account_id"], by_id[account["duplicate_of_account"]])
+    for contact in contacts:
+        if contact.get("is_active", True) and contact["account_id"] in retired and contact["account_id"] in by_id:
+            proposals.append(_move_contact(contact, by_id[contact["account_id"]], retired[contact["account_id"]]))
     return proposals, verified
 
 
 # ---- individual proposal builders ---------------------------------------
 
-def _create(lm, operator, op_name, today):
+def _lookalike_line(loc, cand, predecessors, op_name):
+    a, c = cand.account, cand.checks
+    facts = [f"different street ('{a['billing_street']}')" if not c["street"] else "same street",
+             "same city" if c["city_state"] else f"different city/state ({a['billing_city']}, {a['billing_state']})"]
+    if nz.norm_phone(a["phone"]) and nz.norm_phone(loc.phone) and not c["phone"]:
+        facts.append("different phone")
+    if loc.administrator and not c["admin"]:
+        facts.append(f"website administrator {loc.administrator} is not a contact on it")
+    lineage = _lineage(a["parent_name"], predecessors, op_name)
+    if lineage and clean_parent(a["parent_name"]) not in predecessors:
+        facts.append(f"its parent {lineage}")
+    return (f"Look-alike ruled out: '{a['name']}' ({short_id(a)}, parent {clean_parent(a['parent_name']) or 'none'}): "
+            + "; ".join(facts) + ". A similar name is not enough without a matching address.")
+
+
+def _create(lm, operator, op_name, today, predecessors=()):
     loc = lm.location
     note = f"Created by Bellhaven sync on {today} from {loc.url} (listed on the operator website, no CRM account at this address)."
     fields = new_account_fields(loc, operator, note)
@@ -152,8 +215,7 @@ def _create(lm, operator, op_name, today):
     close_lookalike = False
     for cand in lm.lookalikes:
         a = cand.account
-        evidence.append(f"Look-alike ruled out: '{a['name']}' ({a['billing_street']}, {a['billing_city']}, {a['billing_state']}; "
-                        f"parent {a['parent_name'] or 'none'}). " + "; ".join(cand.evidence[:2]))
+        evidence.append(_lookalike_line(loc, cand, predecessors, op_name))
         close_lookalike = close_lookalike or cand.checks["city_state"]
     return _proposal(
         "create_account", (loc.slug, nz.norm_street(loc.street), loc.zip),
@@ -166,9 +228,9 @@ def _create(lm, operator, op_name, today):
     )
 
 
-def _fix_parent(lm, survivor, operator, op_name, today):
+def _fix_parent(lm, survivor, operator, op_name, today, predecessors=()):
     loc, acct = lm.location, survivor.account
-    old_parent = (acct["parent_name"] or "").replace(" (Parent Account)", "") or "no parent"
+    old_parent = clean_parent(acct["parent_name"]) or "no parent"
     note = f"{today}: parent changed from {old_parent} to {op_name}. Facility is listed on the {op_name} website ({loc.url})."
     if has_billing_history(acct):
         decision = (f"Lifetime revenue {money(acct['lifetime_revenue'])}, outstanding AR {money(acct['outstanding_ar'])}. "
@@ -176,13 +238,17 @@ def _fix_parent(lm, survivor, operator, op_name, today):
     else:
         decision = "No revenue history and no outstanding AR, so the SOP allows re-parenting this account directly."
     evidence = list(survivor.evidence) + [f"CRM parent is '{old_parent}', but the facility is on the {op_name} website"]
+    lineage = _lineage(acct["parent_name"], predecessors, op_name)
+    unknown_lineage = bool(lineage) and clean_parent(acct["parent_name"]) not in predecessors
+    if lineage:
+        evidence.append(lineage)
     if lm.tie_break_used:
         evidence.append(TIE_NOTE.format(n=len(lm.matches)))
     return _proposal(
         "fix_parent", (acct["account_id"], operator["account_id"]),
         f"Re-parent: {acct['name']} -> {op_name}",
         f"Currently under {old_parent}. Move to {op_name}.",
-        "medium" if lm.tie_break_used else "high", evidence,
+        "medium" if lm.tie_break_used or unknown_lineage else "high", evidence,
         steps=[{"op": "update", "account_id": acct["account_id"], "fields": {"parent_id": operator["account_id"]}, "append_note": note}],
         expect={acct["account_id"]: {"parent_id": acct["parent_id"]}},
         location=loc, account=acct, accounts=[_snapshot(acct, "account to change")],
@@ -191,9 +257,10 @@ def _fix_parent(lm, survivor, operator, op_name, today):
     )
 
 
-def _chow_new(lm, survivor, operator, op_name, today):
+def _chow_new(lm, survivor, operator, op_name, today, predecessors=()):
     loc, acct = lm.location, survivor.account
-    old_parent = (acct["parent_name"] or "").replace(" (Parent Account)", "") or "no parent"
+    old_parent = clean_parent(acct["parent_name"]) or "no parent"
+    lineage = [line for line in [_lineage(acct["parent_name"], predecessors, op_name)] if line]
     note = (f"Created by Bellhaven sync on {today} for a change of ownership ({old_parent} -> {op_name}). "
             f"Previous account {acct['account_id']} is kept unchanged for billing (open AR {money(acct['outstanding_ar'])}).")
     fields = new_account_fields(loc, operator, note)
@@ -204,7 +271,7 @@ def _chow_new(lm, survivor, operator, op_name, today):
         "chow_new_account", (acct["account_id"], loc.slug),
         f"Change of ownership: {loc.name} (new account, old one preserved)",
         f"Under {old_parent} with open AR. Do not re-parent. Create a new account under {op_name} and link the old one to it.",
-        "high", list(survivor.evidence) + [f"CRM parent is '{old_parent}', but the facility is on the {op_name} website"],
+        "high", list(survivor.evidence) + [f"CRM parent is '{old_parent}', but the facility is on the {op_name} website"] + lineage,
         steps=[{"op": "create", "fields": fields},
                {"op": "update", "account_id": acct["account_id"], "fields": {"chow_current_account": "$created"}}],
         expect={acct["account_id"]: {"parent_id": acct["parent_id"], "chow_current_account": ""}},
@@ -247,6 +314,20 @@ def _field_fixes(lm, survivor, today):
     elif not checks["po_box"]:
         fix("billing_street", loc.street, f"Fix street: {acct['name']}",
             "Matched on name, city and phone/administrator, but the street differs from the website.", confidence="medium")
+    elif PHYSICAL_ADDRESS_MARK not in (acct.get("note") or ""):
+        # The CRM holds a PO Box. Do not overwrite billing's address on an inference;
+        # record the physical address in the note so reps (and people) can find the building.
+        physical = f"{loc.street}, {loc.city}, {loc.state} {loc.zip}"
+        note = f"{PHYSICAL_ADDRESS_MARK} {physical} ({today}). Billing address on file is a PO Box and was left unchanged."
+        out.append(_proposal(
+            "add_note", (acct["account_id"], "physical_address", nz.norm_street(loc.street)),
+            f"Record physical address: {acct['name']}",
+            "CRM billing address is a PO Box. Keep it, and add the website's physical address to the note.",
+            "high", list(survivor.evidence),
+            steps=[{"op": "update", "account_id": acct["account_id"], "fields": {}, "append_note": note}],
+            expect={acct["account_id"]: {"billing_street": acct["billing_street"]}},
+            location=loc, account=acct, accounts=[_snapshot(acct, "account to annotate")],
+            changes=[_change(acct, "note", f"(adds) {PHYSICAL_ADDRESS_MARK} {physical}", old=acct.get("note") or "")]))
 
     care = mapped_care_types(loc)
     if care and acct["care_type"] not in care:
@@ -265,7 +346,7 @@ def short_id(account):
     return "..." + account["account_id"][-6:]
 
 
-def _duplicate(loser, survivor, loc, today, evidence, tie=False):
+def _duplicate(loser, survivor, loc, today, evidence, tie=False, confidence=None):
     note = f"{today}: duplicate of {survivor['account_id']} ({survivor['name']}), same facility address. Marked Inactive by Bellhaven sync."
     evidence = list(evidence) + [
         f"Surviving account: '{survivor['name']}' ({survivor['account_id']}), parent {survivor['parent_name'] or 'none'}",
@@ -277,7 +358,7 @@ def _duplicate(loser, survivor, loc, today, evidence, tie=False):
         "mark_duplicate", (loser["account_id"], survivor["account_id"]),
         f"Duplicate: {loser['name']} ({short_id(loser)}) -> keep {survivor['name']} ({short_id(survivor)})",
         "Two CRM accounts for one facility. Point this one at the survivor and mark it Inactive.",
-        "medium" if tie else "high", evidence,
+        confidence or ("medium" if tie else "high"), evidence,
         steps=[{"op": "update", "account_id": loser["account_id"],
                 "fields": {"duplicate_of_account": survivor["account_id"], "status": "Inactive"}, "append_note": note}],
         expect={loser["account_id"]: {"duplicate_of_account": "", "chow_current_account": ""},
@@ -288,7 +369,7 @@ def _duplicate(loser, survivor, loc, today, evidence, tie=False):
     )
 
 
-def _chow_link(old, current, loc, today, evidence):
+def _chow_link(old, current, loc, today, evidence, confidence="high"):
     decision = (f"Lifetime revenue {money(old['lifetime_revenue'])} AND outstanding AR {money(old['outstanding_ar'])}. "
                 "The SOP forbids changing this account's parent, and billing needs it preserved. An account for this "
                 f"facility under the current owner already exists ({current['account_id']}), so no new account is "
@@ -297,7 +378,7 @@ def _chow_link(old, current, loc, today, evidence):
         "chow_link", (old["account_id"], current["account_id"]),
         f"Change of ownership: link {old['name']} -> {current['name']}",
         "Same facility now has an account under its current owner. Preserve this one for billing and link it.",
-        "high", list(evidence),
+        confidence, list(evidence),
         steps=[{"op": "update", "account_id": old["account_id"], "fields": {"chow_current_account": current["account_id"]}}],
         expect={old["account_id"]: {"parent_id": old["parent_id"], "chow_current_account": "", "duplicate_of_account": ""},
                 current["account_id"]: {"duplicate_of_account": "", "chow_current_account": ""}},
@@ -308,11 +389,39 @@ def _chow_link(old, current, loc, today, evidence):
     )
 
 
-def _successor_evidence(account, successor, op_name):
-    return [f"'{account['name']}' is under {op_name} in the CRM but is not on the {op_name} website",
-            f"Another active account has the same address: '{successor['name']}' ({successor['account_id']}), "
-            f"parent {successor['parent_name']}",
-            f"Same street and ZIP: {account['billing_street']}, {account['billing_city']} {account['billing_zip']}"]
+def _successor_evidence(account, successor, op_name, predecessors=()):
+    parent = clean_parent(successor["parent_name"])
+    lines = [f"'{account['name']}' is under {op_name} in the CRM but is not on the {op_name} website",
+             f"Another active account has the same address: '{successor['name']}' ({successor['account_id']}), parent {parent}",
+             f"Same street and ZIP: {account['billing_street']}, {account['billing_city']} {account['billing_zip']}"]
+    if parent in predecessors:
+        lines.append(f"Caution: the {op_name} website names {parent} as a company whose communities joined {op_name}, "
+                     f"so {parent} may be the PREVIOUS owner, not the current one. Check before approving.")
+    else:
+        lines.append(f"{parent} is not named on the {op_name} website as a previous operator, which fits {parent} being the buyer")
+    lines.append(f"The direction is inferred: {op_name} stopped listing the facility and {parent} holds an active "
+                 "account at the address. That is why this is medium confidence.")
+    return lines
+
+
+def _move_contact(contact, loser, survivor):
+    who = f"{contact['name']} ({contact.get('title') or 'no title'})"
+    return _proposal(
+        "move_contact", (contact["contact_id"], survivor["account_id"]),
+        f"Move contact: {who} -> {survivor['name']} ({short_id(survivor)})",
+        "This contact sits on an account that is being retired as a duplicate. Move it to the surviving account so it is not lost.",
+        "high",
+        [f"{who} is an active contact on '{loser['name']}' ({loser['account_id']})",
+         f"That account is a duplicate of '{survivor['name']}' ({survivor['account_id']}) and is being marked Inactive",
+         "There is no merge in the API, so without this the contact stays on an inactive account where no rep will look"],
+        steps=[{"op": "update_contact", "contact_id": contact["contact_id"], "from_account_id": loser["account_id"],
+                "fields": {"account_id": survivor["account_id"]}}],
+        expect={survivor["account_id"]: {"duplicate_of_account": "", "chow_current_account": ""}},
+        account=survivor,
+        accounts=[_snapshot(loser, "duplicate (being retired)"), _snapshot(survivor, "survivor (kept)")],
+        changes=[{"account_id": survivor["account_id"], "account_name": f"contact {contact['name']}", "field": "account",
+                  "old": f"{loser['name']} ({short_id(loser)})", "new": f"{survivor['name']} ({short_id(survivor)})"}],
+    )
 
 
 def _not_on_website(account, op_name, today):
@@ -336,8 +445,10 @@ def _not_on_website(account, op_name, today):
     )
 
 
-def _verified_note(loc, survivor):
+def _verified_note(loc, survivor, extra_accounts=0):
+    notes = []
     if survivor.checks["po_box"]:
-        return ("CRM billing address is a PO Box; the website shows the physical address. Left as is: a PO Box is a "
-                "valid billing address and the match is confirmed by name, city and phone/administrator.")
-    return ""
+        notes.append("CRM billing address is a PO Box; the match is confirmed by name, city and phone/administrator.")
+    if extra_accounts:
+        notes.append(f"This is the surviving account. {extra_accounts} other account(s) for the same facility are in the queue as duplicates.")
+    return " ".join(notes)

@@ -7,7 +7,8 @@ def test_overall_shape(proposals):
     for p in proposals:
         kinds[p["kind"]] = kinds.get(p["kind"], 0) + 1
     assert kinds == {"fix_field": 10, "mark_duplicate": 7, "fix_parent": 4, "create_account": 4,
-                     "chow_new_account": 2, "flag_not_on_website": 2, "chow_link": 1}
+                     "chow_new_account": 2, "flag_not_on_website": 2, "chow_link": 1,
+                     "add_note": 1, "move_contact": 1}
     assert len({p["fingerprint"] for p in proposals}) == len(proposals)
 
 
@@ -40,8 +41,12 @@ def test_rebranded_facilities_match_on_address(proposals, accounts):
 
 
 def test_po_box_account_matches_and_its_billing_address_is_left_alone(proposals, accounts):
-    assert not find(proposals, account=by_name(accounts, "Bellhaven of Ashtabula"))
+    # Matched without a street match; the PO Box stays; the physical address goes in the note.
     assert not find(proposals, kind="create_account", slug="bellhaven-of-ashtabula")
+    only = find(proposals, account=by_name(accounts, "Bellhaven of Ashtabula"))
+    assert [p["kind"] for p in only] == ["add_note"]
+    step = only[0]["steps"][0]
+    assert step["fields"] == {} and "3156 W Prospect Rd, Ashtabula, OH 44004" in step["append_note"]
 
 
 def test_zip_typo_is_fixed(proposals, accounts):
@@ -60,7 +65,55 @@ def test_exact_duplicate_keeps_the_copy_whose_phone_matches_the_website(proposal
     lose = next(a for a in owosso if a is not keep)
     dup = find(proposals, kind="mark_duplicate", account=lose)[0]
     assert dup["steps"][0]["fields"] == {"duplicate_of_account": keep["account_id"], "status": "Inactive"}
-    assert not find(proposals, account=keep)
+    assert not [p for p in find(proposals, account=keep) if p["kind"] != "move_contact"]
+
+
+def test_contact_on_the_duplicate_is_moved_to_the_survivor(proposals, accounts, contacts):
+    # The losing Owosso copy holds a real contact the survivor does not have.
+    owosso = [a for a in accounts if a["name"] == "Bellhaven of Owosso"]
+    keep = next(a for a in owosso if a["phone"] == "(734) 503-1363")
+    lose = next(a for a in owosso if a is not keep)
+    stranded = [c for c in contacts if c["account_id"] == lose["account_id"]]
+    assert [c["name"] for c in stranded] == ["Tricia Lindqvist"]
+    moves = find(proposals, kind="move_contact")
+    assert len(moves) == 1
+    assert moves[0]["steps"] == [{"op": "update_contact", "contact_id": stranded[0]["contact_id"],
+                                  "from_account_id": lose["account_id"], "fields": {"account_id": keep["account_id"]}}]
+
+
+def test_ownership_history_on_the_website_is_used_as_evidence(locations, accounts, contacts, site_text, proposals):
+    from sync import pipeline
+    operator = pipeline.find_operator(accounts, "Bellhaven Senior Living")
+    # The About page names exactly the two operators behind every wrong-parent record.
+    assert pipeline.predecessor_parents(accounts, operator, site_text) == {"Harborview Care Group", "Cedar Trail Communities"}
+    lima = find(proposals, kind="fix_parent", account=by_name(accounts, "Bellhaven Crossings of Lima"))[0]
+    assert any("Harborview Care Group is named on the Bellhaven Senior Living website" in line for line in lima["evidence"])
+    union = find(proposals, kind="create_account", slug="bellhaven-at-union-square")[0]
+    lookalike = next(line for line in union["evidence"] if line.startswith("Look-alike"))
+    for fact in ("different street", "different phone", "Phil Holloway is not a contact", "Juniper Point Healthcare is not mentioned"):
+        assert fact in lookalike
+
+
+def test_every_location_is_accounted_for(locations, accounts, contacts, site_text):
+    from sync import pipeline
+    found, verified = pipeline.analyse(locations, accounts, contacts, today="2026-12-23", site_text=site_text)
+    correct = {v["slug"] for v in verified}
+    needs_fix = {p["location_slug"] for p in found if p["kind"] in ("fix_field", "fix_parent", "chow_new_account", "add_note")}
+    no_account = {p["location_slug"] for p in found if p["kind"] == "create_account"}
+    assert (len(correct), len(needs_fix), len(no_account)) == (16, 15, 4)
+    assert correct | needs_fix | no_account == {l.slug for l in locations}
+    assert not (correct & needs_fix) and not (correct & no_account) and not (needs_fix & no_account)
+
+
+def test_two_website_locations_at_one_address_are_flagged_for_a_human(locations, accounts, contacts):
+    # Not in today's data, but common in senior care: assisted living and nursing on one campus.
+    import copy
+    from sync import pipeline
+    twin = copy.copy(next(l for l in locations if l.slug == "bellhaven-of-wooster"))
+    twin.slug, twin.name = "bellhaven-gardens-of-wooster", "Bellhaven Gardens of Wooster"
+    found, verified = pipeline.analyse(list(locations) + [twin], accounts, contacts, today="2026-12-23")
+    rename = find(found, kind="fix_field", slug="bellhaven-gardens-of-wooster")[0]
+    assert rename["confidence"] == "medium" and any("one campus" in line for line in rename["evidence"])
 
 
 def test_old_owner_records_at_the_same_address_are_duplicates_of_the_bellhaven_account(proposals, accounts):

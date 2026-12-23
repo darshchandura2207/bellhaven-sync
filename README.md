@@ -15,7 +15,7 @@ website  ->  scraper  ->  matcher  ->  proposals (with evidence)  ->  review app
 pip install -r requirements.txt
 cp .env.example .env          # add your CRM token
 
-python -m pytest -q           # 37 tests: matching rules, the billing SOP, safe re-runs
+python -m pytest -q           # 42 tests: matching rules, the billing SOP, safe re-runs
 python run_pipeline.py        # scrape + match + queue proposals. Reads the CRM, never writes
 python app.py                 # review app at http://127.0.0.1:5050
 ```
@@ -24,11 +24,12 @@ To practise without touching the real sandbox, add `REHEARSAL=1` in front of the
 
 ## What it found in the sandbox
 
-35 website locations, 121 CRM accounts.
+35 website locations, 121 CRM accounts. Every location is accounted for: 16 already have a correct account, 15 have an account that needs a fix, 4 have no account.
 
-| Outcome | Count | Examples |
+That produces 32 proposals:
+
+| Proposal | Count | Examples |
 |---|---|---|
-| Confident match, nothing to change | 13 | Altoona, Akron, Toledo, Ashtabula |
 | Outdated or misspelt name | 9 | Riverbend Manor Care Center is now Bellhaven of Chagrin Falls |
 | Wrong parent, re-parent directly | 4 | Lima (Harborview), Zanesville (Cedar Trail), Findlay (no parent), Kettering |
 | Wrong parent, but billing says hands off | 2 | Marietta and Tiffin: new account under Bellhaven, old one linked with `chow_current_account` |
@@ -37,8 +38,10 @@ To practise without touching the real sandbox, add `REHEARSAL=1` in front of the
 | On the website, not in the CRM | 4 | Batavia, Carlisle PA, Amberly Manor (Hudson OH), Union Square |
 | Under Bellhaven in the CRM, gone from the website | 2 | Alliance, Coldwater |
 | Wrong ZIP | 1 | Portsmouth: 45626 should be 45662 |
+| Contact stranded on a duplicate | 1 | Owosso: the losing copy holds a contact the survivor lacks, so move it |
+| PO Box on file | 1 | Ashtabula: keep the PO Box, add the physical address to the note |
 
-That is 30 proposals. After all 30 are approved, a re-run finds 35 locations, 35 matching accounts, and nothing to propose. A test asserts exactly that.
+After all 32 are approved, a re-run finds 35 locations, 35 correct accounts, and nothing to propose. A test asserts exactly that.
 
 ## How matching works
 
@@ -49,7 +52,23 @@ The address identifies a facility. Names change every time a facility is sold or
 3. **A similar name is never enough.** The CRM has an "Amberly Manor" in Colorado Springs under another parent, a "Union Square Senior Living" at a different street in the same town, and a "New Carlisle" in Ohio next to the website's Carlisle in Pennsylvania. These are shown to the reviewer as look-alikes that were ruled out, and they are never changed.
 4. **Several accounts, one facility.** The survivor is picked by a fixed order: already under Bellhaven, has billing history, is Active, phone matches the website, website administrator is a contact, has more contacts, already carries the website name, and last the lowest account id. When it comes down to that last rule (Kettering), the proposals are marked medium confidence and say so.
 
+5. **Ownership history as supporting evidence.** Bellhaven's About page names the operators whose communities joined it (Harborview in 2025, Cedar Trail in 2026). The pipeline reads that and checks it against CRM parent names. All ten CRM accounts that sit under another operator at a Bellhaven address belong to exactly those two. Juniper Point and Stonebridge, which own the look-alikes, are named nowhere on the site. This never decides a match; it is one more line of evidence on the card.
+
 Every proposal lists its evidence line by line, so the reviewer can see why, not just what.
+
+### Why address and not name, in numbers
+
+I tested name-only matching against the address-confirmed pairs in this data (38 location-to-account pairs across 31 locations).
+
+| Name similarity threshold | Correct pairs found | Wrong pairs | Locations left with no match |
+|---|---|---|---|
+| 0.85 or higher | 27 of 38 | 2 | 5 |
+| 0.80 or higher | 27 of 38 | 15 | 5 |
+| 0.70 or higher | 28 of 38 | 127 | 5 |
+
+No threshold works. At 0.85 it would re-parent an unrelated Colorado facility to Bellhaven, attach Carlisle PA to New Carlisle OH, and create second accounts for five facilities that already have one (Chagrin Falls, Chesterton, Kettering, Zanesville, Willow Creek), because a rebrand changes the name completely. Loosening the threshold to catch those adds wrong matches faster than right ones.
+
+Phone is not a usable key either: it agrees with the website on only 14 of the 31 confirmed matches. It is used as a tie-breaker and as confirmation, never as a requirement, and never overwritten.
 
 ## The billing SOP
 
@@ -74,10 +93,29 @@ Sandusky is the reverse case. It is under Bellhaven in the CRM, is not on the we
 ## Judgment calls
 
 - **Missing from the website means Needs Review, not Inactive.** Alliance and Coldwater probably changed hands. The facility is likely still operating and still a prospect, and the website tells us it left, not who owns it now. The parent is left as is and the note says to confirm the operator before corporate outreach.
-- **A PO Box is a valid billing address.** Ashtabula is confirmed as a match and its billing address is left alone.
+- **A PO Box is a valid billing address.** Ashtabula is confirmed as a match and its billing address is left alone. The website's physical address is added to the note, so nothing is overwritten and nothing is lost.
+- **Retiring a duplicate must not lose its contacts.** The API has no merge. The losing Owosso copy holds an Admissions Director the survivor does not have, so there is a separate proposal to move that contact.
+- **A sale inferred from the website is medium confidence.** For Sandusky the direction (Bellhaven sold to Millstone) is inferred from Bellhaven no longer listing it. The card says so.
+- **Two communities at one address are flagged, not auto-fixed.** Assisted living and nursing often share a campus. If two website locations resolve to the same account, the proposals drop to medium confidence and say why. Not in today's data; covered by a test.
 - **No phone or address-format changes.** The website number is the public line; the CRM number may be a billing or sales contact. "Rd" versus "Road" is not worth a reviewer's time.
 - **Old names go into the note on rename.** A rep who remembers "Riverbend Manor" can still find out what happened to it.
 - **One proposal is one decision.** Zanesville's re-parent and its rename are separate cards, so a reviewer can accept one without the other.
+
+## Alternatives I considered
+
+| Decision | Alternative | Why I did not take it |
+|---|---|---|
+| Sandusky: link the old account to the existing Millstone account | Mark it Needs Review like Alliance and Coldwater | Unlike those two, the new owner is known: another parent has an active account at the same address. |
+| | Mark it a duplicate and set it Inactive | It has $130,000 of revenue and $5,200 of open AR. Billing needs it preserved. |
+| | Create a new Millstone account, as the SOP says | One already exists at that address. A second would be a duplicate I created myself. |
+| Alliance, Coldwater: Needs Review, parent unchanged | Inactive | They are gone from the site (not linked anywhere, and their likely URLs return 404), so they left Bellhaven. That does not mean they closed. An Inactive facility drops out of prospecting. |
+| | Clear the parent | We know who no longer owns them, not who does. The brief names status and note as the tools for this. |
+| Old-owner records at a Bellhaven address: duplicates | Treat as change of ownership and set `chow_current_account` | That field is for accounts billing needs preserved. All six have $0 revenue, $0 AR and no contacts. |
+| Kettering survivor: lowest account id | Prefer the Harborview record, or the one with no parent | All three have $0 revenue, $0 AR and no contacts, so the choice changes nothing in the end state. What matters is that it never flips between runs, and that the card admits it is a tie-break. |
+| Owosso survivor: the copy whose phone matches | The other copy | The first has the website's phone and the website's administrator as a contact. Two independent signals against none. |
+| Union Square: create a new account | Treat "Union Square Senior Living" as the same facility, renamed | Different street, different phone, different administrator, and a parent that Bellhaven's site never mentions. Four independent differences against one shared word. |
+| Ashtabula: keep the PO Box, add a note | Overwrite with the website address | Overwriting billing's address on an inference risks invoices going astray; leaving it costs nothing because the match is already confirmed. |
+| Small name differences: propose the website spelling | Leave them | Reps search by the name on the operator's site. Each is its own card, so a reviewer who finds one cosmetic can reject just that one. |
 
 ## Things in the data worth knowing
 
@@ -109,7 +147,7 @@ tests/                 fixtures are a saved copy of the site and the sandbox
 
 ## What I would build next
 
-1. **Contacts.** At four matched facilities the website names a different administrator from the CRM contact, and five have no contacts at all. Same queue, same evidence pattern.
+1. **Administrator sync.** At four matched facilities the website names a different administrator from the CRM contact, and five have no contacts at all. Same queue, same evidence pattern.
 2. **Two-day confirmation before flagging a facility as gone**, so a one-day website glitch never reaches a reviewer.
 3. **More operators.** The matcher only needs a list of locations. Each new operator is a new scraper and one config entry.
 4. **A morning digest** to the sales ops channel: new proposals, anything aborted, and accounts with open AR that changed owner.

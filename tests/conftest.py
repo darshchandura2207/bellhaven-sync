@@ -60,6 +60,11 @@ def locations():
     return found
 
 
+@pytest.fixture(scope="session")
+def site_text():
+    return scrape(SITE, session=FakeSite())[1]["site_text"]
+
+
 @pytest.fixture
 def accounts():
     return json.loads((FIXTURES / "accounts.json").read_text())
@@ -81,8 +86,8 @@ def store(tmp_path):
 
 
 @pytest.fixture
-def proposals(locations, accounts, contacts):
-    found, _ = pipeline.analyse(locations, accounts, contacts, today=TODAY)
+def proposals(locations, accounts, contacts, site_text):
+    found, _ = pipeline.analyse(locations, accounts, contacts, today=TODAY, site_text=site_text)
     return found
 
 
