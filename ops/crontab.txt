@@ -1,0 +1,10 @@
+# Bellhaven sync: run every day at 06:15 server time, before the sales team starts.
+# The run only READS the CRM and queues proposals. Writes happen only when a
+# reviewer approves in the review app, which uses the same data/sync.db.
+#
+# - flock stops two runs overlapping if one hangs.
+# - A non-zero exit (aborted run) lands in the log and should page whoever owns the sync.
+#
+# Install with:  crontab ops/crontab.txt   (after editing the path)
+
+15 6 * * *  cd /opt/bellhaven-sync && /usr/bin/flock -n /tmp/bellhaven-sync.lock ./.venv/bin/python run_pipeline.py >> logs/sync.log 2>&1

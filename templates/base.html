@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Review queue{% endblock %} · Bellhaven sync</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="top">
+  <div class="brand">Bellhaven sync <span>CRM ownership review</span></div>
+  <nav>
+    <a href="{{ url_for('queue') }}" class="{{ 'on' if request.endpoint == 'queue' }}">Review queue <b>{{ (counts.pending or 0) + (counts.failed or 0) + (counts.stale or 0) }}</b></a>
+    <a href="{{ url_for('verified') }}" class="{{ 'on' if request.endpoint == 'verified' }}">Verified matches</a>
+    <a href="{{ url_for('history') }}" class="{{ 'on' if request.endpoint == 'history' }}">History and audit log <b>{{ (counts.applied or 0) + (counts.rejected or 0) }}</b></a>
+  </nav>
+  <form method="post" action="{{ url_for('run_now') }}"><button class="ghost">Run pipeline now</button></form>
+</header>
+{% if rehearsal %}<div class="banner">Rehearsal mode: using a local copy of the CRM. Nothing here writes to the real sandbox.</div>{% endif %}
+<main>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}
+  {% endwith %}
+  {% block body %}{% endblock %}
+</main>
+</body>
+</html>

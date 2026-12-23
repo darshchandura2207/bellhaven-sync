@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}History{% endblock %}
+{% block body %}
+<h1>Decisions</h1>
+<p class="muted">Decided proposals are never proposed again. "Superseded" means a later run stopped finding the issue, so it was withdrawn without a decision.</p>
+<table class="changes wide">
+  <tr><th>When</th><th>Decision</th><th>Proposal</th><th>By</th><th>Result</th></tr>
+  {% for p in decided %}
+  <tr>
+    <td class="nowrap">{{ p.decided_at or p.created_at }}</td>
+    <td><span class="conf c-{{ 'high' if p.status == 'applied' else 'bad' if p.status == 'rejected' else 'medium' }}">{{ p.status }}</span></td>
+    <td>{{ p.title }}</td>
+    <td>{{ p.decided_by }}</td>
+    <td>
+      {% for w in p.result.written or [] %}
+        {{ w.action }} {{ w.name }}
+        {% if account_url(w.account_id) %}<a href="{{ account_url(w.account_id) }}" target="_blank" rel="noopener">{{ w.account_id }}</a>{% else %}<code>{{ w.account_id }}</code>{% endif %}<br>
+      {% endfor %}
+      {{ p.decision_note }}
+    </td>
+  </tr>
+  {% else %}<tr><td colspan="5">No decisions yet.</td></tr>{% endfor %}
+</table>
+
+<h1>Audit log: every write sent to the CRM</h1>
+<table class="changes wide">
+  <tr><th>When</th><th>Call</th><th>Sent</th><th>Status</th><th>For proposal</th></tr>
+  {% for a in audit %}
+  <tr>
+    <td class="nowrap">{{ a.at }}</td>
+    <td class="nowrap"><code>{{ a.method }} {{ a.path }}</code></td>
+    <td><code>{{ a.request }}</code></td>
+    <td>{{ a.status_code }}</td>
+    <td>{{ a.title }}</td>
+  </tr>
+  {% else %}<tr><td colspan="5">Nothing has been written yet.</td></tr>{% endfor %}
+</table>
+{% endblock %}

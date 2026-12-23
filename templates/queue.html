@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block body %}
+<section class="runline">
+  {% if last_run %}
+    Last run {{ last_run.started_at }}
+    {% if last_run.status == 'ok' %}
+      · {{ last_run.stats.scrape.found }} website locations · {{ last_run.stats.crm_accounts }} CRM accounts
+      · {{ last_run.stats.verified_count }} confident matches needing no change
+    {% else %}<b class="bad">· {{ last_run.status }}: {{ last_run.stats.error }}</b>{% endif %}
+  {% else %}No run yet. Press "Run pipeline now".{% endif %}
+</section>
+
+<div class="filters">
+  <a href="{{ url_for('queue') }}" class="{{ 'on' if not kind }}">All <b>{{ total }}</b></a>
+  {% for k, label in kind_labels.items() if by_kind.get(k) %}
+    <a href="{{ url_for('queue', kind=k) }}" class="{{ 'on' if kind == k }}">{{ label }} <b>{{ by_kind[k] }}</b></a>
+  {% endfor %}
+</div>
+
+{% if not proposals %}<p class="empty">Nothing waiting for review.</p>{% endif %}
+
+{% for p in proposals %}
+{% set d = p.payload %}
+<article class="card" id="p{{ p.id }}">
+  <div class="cardhead">
+    <span class="kind k-{{ p.kind }}">{{ kind_labels[p.kind] }}</span>
+    <span class="conf c-{{ p.confidence }}">{{ p.confidence }} confidence</span>
+    {% if p.status != 'pending' %}<span class="conf c-bad">{{ p.status }}</span>{% endif %}
+    <h2>{{ p.title }}</h2>
+    <p class="summary">{{ d.summary }}</p>
+    {% if p.status != 'pending' and p.decision_note %}<p class="bad">{{ p.decision_note }}</p>{% endif %}
+  </div>
+
+  {% if d.sop %}
+  <div class="sop {{ 'locked' if d.sop.locked }}">
+    <b>Billing SOP check</b>
+    <span>Lifetime revenue <b>${{ '{:,.0f}'.format(d.sop.lifetime_revenue) }}</b></span>
+    <span>Outstanding AR <b>${{ '{:,.0f}'.format(d.sop.outstanding_ar) }}</b></span>
+    <p>{{ d.sop.decision }}</p>
+  </div>
+  {% endif %}
+
+  <div class="cols">
+    <div>
+      <h3>Operator website</h3>
+      {% if d.website %}
+      <dl>
+        <dt>Name</dt><dd>{{ d.website.name }}</dd>
+        <dt>Address</dt><dd>{{ d.website.street }}, {{ d.website.city }}, {{ d.website.state }} {{ d.website.zip }}</dd>
+        <dt>Care</dt><dd>{{ d.website.care_offerings | join(', ') }}</dd>
+        <dt>Administrator</dt><dd>{{ d.website.administrator }}</dd>
+        <dt>Phone</dt><dd>{{ d.website.phone }}</dd>
+        <dt>Page</dt><dd><a href="{{ d.website.url }}" target="_blank" rel="noopener">{{ d.website.slug }}</a></dd>
+      </dl>
+      {% else %}<p class="muted">Not listed on the operator website.</p>{% endif %}
+    </div>
+    <div>
+      <h3>CRM today</h3>
+      {% for a in d.accounts %}
+      <dl class="acct">
+        <dt>{{ a.role }}</dt>
+        <dd><b>{{ a.name }}</b>
+          {% if account_url(a.account_id) %}<a href="{{ account_url(a.account_id) }}" target="_blank" rel="noopener">{{ a.account_id }}</a>{% else %}<code>{{ a.account_id }}</code>{% endif %}
+        </dd>
+        <dt>Parent</dt><dd>{{ a.parent_name or 'none' }}</dd>
+        <dt>Address</dt><dd>{{ a.billing_street }}, {{ a.billing_city }}, {{ a.billing_state }} {{ a.billing_zip }}</dd>
+        <dt>Care · status</dt><dd>{{ a.care_type or 'blank' }} · {{ a.status }}</dd>
+        <dt>Revenue · AR</dt><dd>${{ '{:,.0f}'.format(a.lifetime_revenue or 0) }} · ${{ '{:,.0f}'.format(a.outstanding_ar or 0) }}</dd>
+      </dl>
+      {% else %}<p class="muted">No CRM account for this facility.</p>{% endfor %}
+    </div>
+  </div>
+
+  <h3>If approved, this is written to the CRM</h3>
+  <table class="changes">
+    <tr><th>Account</th><th>Field</th><th>Now</th><th>After</th></tr>
+    {% for c in d.changes %}
+    <tr><td>{{ c.account_name }}</td><td>{{ c.field }}</td><td class="old">{{ c.old if c.old not in (None, '') else 'blank' }}</td><td class="new">{{ c.new }}</td></tr>
+    {% endfor %}
+  </table>
+
+  <h3>Evidence</h3>
+  <ul class="evidence">{% for line in d.evidence %}<li>{{ line }}</li>{% endfor %}</ul>
+
+  <div class="actions">
+    <form method="post" action="{{ url_for('approve', proposal_id=p.id) }}">
+      <input type="hidden" name="kind" value="{{ kind }}">
+      <button class="approve">{{ 'Retry: approve and write to CRM' if p.status != 'pending' else 'Approve and write to CRM' }}</button>
+    </form>
+    <form method="post" action="{{ url_for('reject', proposal_id=p.id) }}">
+      <input type="hidden" name="kind" value="{{ kind }}">
+      <input name="note" placeholder="Reason (optional)">
+      <button class="reject">Reject</button>
+    </form>
+  </div>
+</article>
+{% endfor %}
+{% endblock %}

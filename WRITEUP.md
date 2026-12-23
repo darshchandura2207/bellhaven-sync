@@ -1,0 +1,11 @@
+# Writeup
+
+**Matching approach.** I treat the street address as the identity of a facility, because names change with every sale and rebrand and the building does not move. Streets are normalised, then a match needs the same street plus city/state or ZIP. A similar name alone is never a match: the CRM has an Amberly Manor in Colorado, a Union Square at a different street, and a New Carlisle next to the website's Carlisle, and all three would have been wrongly re-parented by fuzzy name matching. The one account with a PO Box is matched on name and city, confirmed by phone and by the website's administrator being a contact on it. Where several accounts sit at one address, a fixed ranking picks the survivor and the rest are marked duplicates. Kettering has three accounts that nothing separates, so those proposals are marked medium confidence and say the pick was a tie-break.
+
+**The SOP.** Checked twice: when a proposal is built, and again on live revenue and AR at the moment of approval, so an invoice raised in between cannot slip through. Marietta and Tiffin get a new Bellhaven account and a `chow_current_account` link, with the old account otherwise untouched. Sandusky went the other way (sold to Millstone, which already has an account), so I link to the existing account instead of creating a duplicate.
+
+**Judgment calls.** Facilities gone from the website are set to Needs Review, not Inactive: they are probably still operating under a new owner and still worth selling to. I did not overwrite the PO Box, phone numbers, or "Rd" versus "Road".
+
+**How I used AI tools.** I built this with Claude Code. Before any code, I had it read the site and the CRM and work out the right answer for each location by hand, so there was an answer key first. Each tricky case then became a test. To check its work, I had the rules broken on purpose to confirm the tests fail, rehearsed the whole approve flow against a local fake CRM before any real write, and reviewed every proposal in the app myself before approving.
+
+**What I would build next.** Contact sync (four facilities list a different administrator from the CRM), a two-day confirmation before flagging a facility as gone, a morning digest to sales ops, and more operators through the same matcher.

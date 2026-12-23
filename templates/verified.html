@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Verified matches{% endblock %}
+{% block body %}
+<h1>Verified matches</h1>
+<p class="muted">Website locations matched to a CRM account with nothing to change. No action needed; listed so a reviewer can spot-check the matching.{% if run %} From the run at {{ run.started_at }}.{% endif %}</p>
+<table class="changes wide">
+  <tr><th>Website location</th><th>CRM account</th><th>Why it is a match</th></tr>
+  {% for m in matches %}
+  <tr>
+    <td>{{ m.location_name }}</td>
+    <td>{{ m.account_name }}<br>{% if account_url(m.account_id) %}<a href="{{ account_url(m.account_id) }}" target="_blank" rel="noopener">{{ m.account_id }}</a>{% else %}<code>{{ m.account_id }}</code>{% endif %}</td>
+    <td><ul class="evidence">{% for line in m.evidence %}<li>{{ line }}</li>{% endfor %}</ul>{% if m.note %}<p class="note">{{ m.note }}</p>{% endif %}</td>
+  </tr>
+  {% else %}<tr><td colspan="3">No run yet.</td></tr>{% endfor %}
+</table>
+{% endblock %}
