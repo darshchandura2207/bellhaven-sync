@@ -8,6 +8,7 @@ Discovery is link-based, not just "walk the directory pages":
   collect community links from the home and about pages.
 """
 import re
+import time
 from dataclasses import dataclass, asdict, field
 from urllib.parse import urljoin, urlparse
 
@@ -39,17 +40,26 @@ class Location:
         return asdict(self)
 
 
-def _get(session, url):
-    response = session.get(url, timeout=30, headers={"User-Agent": "bellhaven-sync/1.0"})
-    response.raise_for_status()
-    return response.text
+def _get(session, url, tries=3):
+    for attempt in range(tries):
+        try:
+            response = session.get(url, timeout=30, headers={"User-Agent": "bellhaven-sync/1.0"})
+            response.raise_for_status()
+            return response.text
+        except requests.RequestException:
+            if attempt == tries - 1:
+                raise  # one flaky request should not cost the day's run; three in a row should
+            time.sleep(2 * (attempt + 1))
 
 
-def _detail_slugs(html):
+def _detail_slugs(html, site_host=""):
     soup = BeautifulSoup(html, "html.parser")
     slugs = []
     for a in soup.find_all("a", href=True):
-        m = DETAIL_LINK.match(urlparse(a["href"]).path)  # works for relative and absolute links
+        link = urlparse(a["href"])
+        if link.netloc and site_host and link.netloc != site_host:
+            continue  # a link to some other website is not one of this operator's communities
+        m = DETAIL_LINK.match(link.path)
         if m and m.group(1) not in slugs:
             slugs.append(m.group(1))
     return slugs
@@ -103,7 +113,7 @@ def scrape(site_url, session=None):
     warnings = []
 
     def collect(html, from_directory=False):
-        for slug in _detail_slugs(html):
+        for slug in _detail_slugs(html, urlparse(site_url).netloc):
             if slug not in slugs:
                 slugs.append(slug)
             if from_directory:

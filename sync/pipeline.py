@@ -3,6 +3,7 @@
 This step only READS the CRM. Writes happen later, one at a time, when a
 reviewer approves a proposal in the review app.
 """
+import re
 from datetime import date
 
 from . import config, matcher, proposals as proposal_builder
@@ -51,7 +52,7 @@ def predecessor_parents(accounts, operator, site_text):
             if word in COMPANY_SUFFIXES and core:
                 break
             core.append(word)
-        if core and " ".join(core) in text:
+        if core and re.search(r"\b" + re.escape(" ".join(core)) + r"\b", text):
             found.add(name)
     return found
 
@@ -60,8 +61,8 @@ def analyse(locations, accounts, contacts, operator_name=config.OPERATOR_NAME, t
     """Pure function: same inputs, same proposals. This is what the tests call."""
     operator = find_operator(accounts, operator_name)
     result = matcher.match_all(locations, accounts, contacts, operator["account_id"])
-    return proposal_builder.build(result, operator, today or date.today().isoformat(), accounts=accounts,
-                                  contacts=contacts, predecessors=predecessor_parents(accounts, operator, site_text))
+    return proposal_builder.build(result, operator, today or date.today().isoformat(), contacts=contacts,
+                                  predecessors=predecessor_parents(accounts, operator, site_text))
 
 
 def run(store, crm=None, session=None, dry_run=False):
@@ -96,7 +97,7 @@ def run(store, crm=None, session=None, dry_run=False):
         stats["queue"] = store.save_proposals(run_id, new_proposals)
         store.finish_run(run_id, "ok", stats)
         return stats
-    except (ScrapeError, RunAborted, CRMError, OSError) as exc:
+    except Exception as exc:  # whatever went wrong, the run is recorded as aborted, never left "running"
         stats["error"] = f"{type(exc).__name__}: {exc}"
         if run_id:
             store.finish_run(run_id, "aborted", stats)

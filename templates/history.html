@@ -2,7 +2,7 @@
 {% block title %}History{% endblock %}
 {% block body %}
 <h1>Decisions</h1>
-<p class="muted">Decided proposals are never proposed again. "Superseded" means a later run stopped finding the issue, so it was withdrawn without a decision.</p>
+<p class="muted">Decided proposals are never proposed again. "Reopen" puts one back in the queue if the same thing needs deciding again; the next run withdraws it if it no longer applies. "Superseded" means a later run stopped finding the issue, so it was withdrawn without a decision.</p>
 <table class="changes wide">
   <tr><th>When</th><th>Decision</th><th>Proposal</th><th>By</th><th>Result</th></tr>
   {% for p in decided %}
@@ -17,6 +17,9 @@
         {% if account_url(w.account_id) %}<a href="{{ account_url(w.account_id) }}" target="_blank" rel="noopener">{{ w.account_id }}</a>{% else %}<code>{{ w.account_id }}</code>{% endif %}<br>
       {% endfor %}
       {{ p.decision_note }}
+      {% if p.status in ('rejected', 'applied') %}
+      <form method="post" action="{{ url_for('reopen', proposal_id=p.id) }}"><input type="hidden" name="token" value="{{ form_token }}"><button class="reject small">Reopen</button></form>
+      {% endif %}
     </td>
   </tr>
   {% else %}<tr><td colspan="5">No decisions yet.</td></tr>{% endfor %}

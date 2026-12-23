@@ -3,8 +3,10 @@ every write sent to the CRM. This file is what makes re-runs safe.
 
 Proposal statuses
   pending     waiting for a reviewer
-  applied     approved and written to the CRM          (a decision: never re-proposed)
-  rejected    reviewer said no                          (a decision: never re-proposed)
+  applying    approved, write in progress (claimed, so a double-click cannot write twice)
+  applied     approved, written to the CRM and read back   (a decision: never re-proposed)
+  rejected    reviewer said no                              (a decision: never re-proposed,
+              unless the reviewer reopens it by hand from the History page)
   failed      approved, but the CRM write failed; can be retried
   stale       the CRM changed after the proposal was made; refused at approval
   superseded  a later run no longer produces this finding
@@ -82,6 +84,8 @@ class Store:
             elif row["status"] in DECIDED:
                 self.db.execute("UPDATE proposals SET last_run=? WHERE id=?", (run_id, row["id"]))
                 counts["already_decided"] += 1
+            elif row["status"] == "applying":
+                pass  # a reviewer's write is in flight; leave it alone
             elif row["status"] in ("stale", "superseded"):
                 # Not a human decision. The finding is back, so it goes back in the queue with fresh evidence.
                 self.db.execute("UPDATE proposals SET status='pending', payload=?, last_run=?, result=NULL WHERE id=?",
@@ -119,6 +123,27 @@ class Store:
             "UPDATE proposals SET status=?, decided_at=?, decided_by=?, decision_note=?, result=COALESCE(?, result) WHERE id=?",
             (status, now(), by, note, json.dumps(result) if result is not None else None, proposal_id))
         self.db.commit()
+
+    def claim(self, proposal_id, open_statuses):
+        """Atomically take a proposal for writing. False if someone already did."""
+        marks = ",".join("?" * len(open_statuses))
+        cur = self.db.execute(f"UPDATE proposals SET status='applying' WHERE id=? AND status IN ({marks})",
+                              (proposal_id, *open_statuses))
+        self.db.commit()
+        return cur.rowcount == 1
+
+    def recover_interrupted(self):
+        """A write that never reported back (app closed mid-write) becomes retryable."""
+        self.db.execute("UPDATE proposals SET status='failed', decision_note="
+                        "'Interrupted before the write finished. Retry is safe: it checks the CRM first.'"
+                        " WHERE status='applying'")
+        self.db.commit()
+
+    def reopen(self, proposal_id):
+        cur = self.db.execute("UPDATE proposals SET status='pending', decided_at=NULL, decided_by=NULL,"
+                              " decision_note=NULL, result=NULL WHERE id=? AND status IN ('rejected', 'applied')", (proposal_id,))
+        self.db.commit()
+        return cur.rowcount == 1
 
     def save_result(self, proposal_id, result):
         self.db.execute("UPDATE proposals SET result=? WHERE id=?", (json.dumps(result), proposal_id))

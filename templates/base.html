@@ -14,7 +14,7 @@
     <a href="{{ url_for('verified') }}" class="{{ 'on' if request.endpoint == 'verified' }}">Verified matches</a>
     <a href="{{ url_for('history') }}" class="{{ 'on' if request.endpoint == 'history' }}">History and audit log <b>{{ (counts.applied or 0) + (counts.rejected or 0) }}</b></a>
   </nav>
-  <form method="post" action="{{ url_for('run_now') }}"><button class="ghost">Run pipeline now</button></form>
+  <form method="post" action="{{ url_for('run_now') }}" onsubmit="this.querySelector('button').disabled=true"><input type="hidden" name="token" value="{{ form_token }}"><button class="ghost">Run pipeline now</button></form>
 </header>
 {% if rehearsal %}<div class="banner">Rehearsal mode: using a local copy of the CRM. Nothing here writes to the real sandbox.</div>{% endif %}
 <main>

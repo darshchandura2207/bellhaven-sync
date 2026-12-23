@@ -16,10 +16,10 @@ def approve_all(store, crm):
 
 def test_second_run_proposes_nothing_new(run_pipeline, store):
     first = run_pipeline()
-    assert first["queue"]["new"] == 32
+    assert first["queue"]["new"] == 31
     second = run_pipeline()
-    assert second["queue"] == {"new": 0, "still_pending": 32, "already_decided": 0, "reopened": 0, "superseded": 0}
-    assert len(store.proposals(("pending",))) == 32
+    assert second["queue"] == {"new": 0, "still_pending": 31, "already_decided": 0, "reopened": 0, "superseded": 0}
+    assert len(store.proposals(("pending",))) == 31
 
 
 def test_rejected_proposal_is_not_proposed_again(run_pipeline, store):
@@ -29,7 +29,7 @@ def test_rejected_proposal_is_not_proposed_again(run_pipeline, store):
     stats = run_pipeline()
     assert stats["queue"]["new"] == 0 and stats["queue"]["already_decided"] == 1
     assert store.proposal(rejected["id"])["status"] == "rejected"
-    assert len(store.proposals(("pending",))) == 31
+    assert len(store.proposals(("pending",))) == 30
 
 
 def test_approving_everything_converges_to_a_clean_crm(run_pipeline, store, crm, accounts):
@@ -70,14 +70,20 @@ def test_approving_everything_converges_to_a_clean_crm(run_pipeline, store, crm,
     assert ashtabula["billing_street"] == "PO Box 517" and "3156 W Prospect Rd" in ashtabula["note"]
 
 
-def test_contact_move_still_proposed_if_the_duplicate_was_approved_first(run_pipeline, store, crm):
+
+def test_contact_that_cannot_be_moved_is_a_warning_not_a_failed_approval(run_pipeline, store, crm, accounts):
+    # The contacts endpoint is the least certain part of the real API. If it refuses,
+    # the duplicate must still be retired and the reviewer told what is left to do by hand.
     run_pipeline()
-    for proposal in store.proposals(("pending",)):
-        if proposal["kind"] == "mark_duplicate":
-            store.set_status(proposal["id"], "applied", by="test", result=applier.apply(crm, store, proposal))
-    stats = run_pipeline()
-    assert stats["findings_by_kind"].get("move_contact") == 1
-    assert [p["kind"] for p in store.proposals(("pending",))].count("move_contact") == 1
+    lose = next(a for a in accounts if a["name"] == "Bellhaven of Owosso" and a["phone"] != "(734) 503-1363")
+    proposal = next(p for p in store.proposals(("pending",)) if p["account_id"] == lose["account_id"])
+
+    def refuse(contact_id, fields):
+        raise CRMError("PATCH /contacts -> 405")
+    crm.update_contact = refuse
+    result = applier.apply(crm, store, proposal)
+    assert crm.get_account(lose["account_id"])["status"] == "Inactive"
+    assert "could not be moved" in result["warnings"][0] and "Tricia Lindqvist" in result["warnings"][0]
 
 
 def test_stale_proposal_is_refused(run_pipeline, store, crm, accounts):

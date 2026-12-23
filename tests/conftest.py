@@ -1,9 +1,18 @@
 import json
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
+
+# Tests must never reach the real CRM or the real review queue, even by mistake.
+# These are set before anything from `sync` is imported.
+os.environ["CRM_TOKEN"] = "test-token"
+os.environ["CRM_API_URL"] = "http://crm.invalid/api/v1"
+os.environ["SYNC_DB"] = str(Path(tempfile.mkdtemp()) / "unused.db")
+os.environ.pop("REHEARSAL", None)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

@@ -78,3 +78,5 @@ ul.evidence li { margin: 2px 0; }
 .actions input[name=note] { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; width: 240px; }
 button.approve { background: var(--green); color: #fff; font-weight: 600; }
 button.reject { background: #fff; color: var(--red); border-color: #e3b1ad; }
+button.small { padding: 3px 10px; font-size: 12.5px; margin-top: 4px; }
+button:disabled { opacity: .55; cursor: progress; }

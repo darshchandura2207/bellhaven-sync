@@ -83,11 +83,14 @@
   <ul class="evidence">{% for line in d.evidence %}<li>{{ line }}</li>{% endfor %}</ul>
 
   <div class="actions">
-    <form method="post" action="{{ url_for('approve', proposal_id=p.id) }}">
+    <form method="post" action="{{ url_for('approve', proposal_id=p.id) }}" onsubmit="this.querySelector('button').disabled=true">
+      <input type="hidden" name="token" value="{{ form_token }}">
+      <input type="hidden" name="seen" value="{{ seen_hash(d) }}">
       <input type="hidden" name="kind" value="{{ kind }}">
       <button class="approve">{{ 'Retry: approve and write to CRM' if p.status != 'pending' else 'Approve and write to CRM' }}</button>
     </form>
     <form method="post" action="{{ url_for('reject', proposal_id=p.id) }}">
+      <input type="hidden" name="token" value="{{ form_token }}">
       <input type="hidden" name="kind" value="{{ kind }}">
       <input name="note" placeholder="Reason (optional)">
       <button class="reject">Reject</button>

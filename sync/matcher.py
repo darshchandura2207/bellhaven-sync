@@ -7,8 +7,8 @@ Rules, in plain words:
    location when the normalised street matches and the city/state (or zip) agree.
 2. If the street does not match (for example the CRM holds a PO Box), we accept
    a match only when the name is the same, the city/state agree, AND something
-   independent confirms it (same phone, or the website's administrator is a
-   contact on that account).
+   independent confirms it: same phone, or the website's administrator is a
+   contact on that account, or the account already sits under this operator.
 3. A similar NAME alone is never a match. Those are kept as "look-alikes" and
    shown to the reviewer as ruled out (same name in another state, etc).
 4. Several accounts can match one location. They are ranked and the first one
@@ -55,9 +55,10 @@ def has_billing_history(account):
     return (account.get("lifetime_revenue") or 0) > 0 or (account.get("outstanding_ar") or 0) > 0
 
 
-def compare(location, account, contact_names):
+def compare(location, account, contact_names, operator_parent_id=None):
     """Compare one location with one account. Returns a Candidate or None."""
     c = {
+        "same_operator": bool(operator_parent_id) and account["parent_id"] == operator_parent_id,
         "street": nz.norm_street(location.street) == nz.norm_street(account["billing_street"]) != "",
         "city_state": (nz.norm_city(location.city) == nz.norm_city(account["billing_city"])
                        and location.state.upper() == (account["billing_state"] or "").upper()),
@@ -69,12 +70,17 @@ def compare(location, account, contact_names):
         "admin": bool(location.administrator) and location.administrator.lower() in contact_names,
         "po_box": nz.is_po_box(account["billing_street"]),
     }
+    # Same house number in the same ZIP but the street text differs ("3313 Wilmington
+    # Pike" vs "3313 Wilmington Pike Suite B"): possibly the same building. Never
+    # auto-matched, but shown to the reviewer before any new account is created.
+    c["near_address"] = (not c["street"] and c["zip"]
+                         and nz.house_number(location.street) == nz.house_number(account["billing_street"]) != "")
 
     if c["street"] and (c["city_state"] or c["zip"]):
         kind = "address"
-    elif c["name_sim"] >= NAME_SAME and c["city_state"] and (c["phone"] or c["admin"]):
+    elif c["name_sim"] >= NAME_SAME and c["city_state"] and (c["phone"] or c["admin"] or c["same_operator"]):
         kind = "identity"
-    elif c["name_sim"] >= LOOKALIKE_NAME or c["word_overlap"] >= LOOKALIKE_WORDS:
+    elif c["name_sim"] >= LOOKALIKE_NAME or c["word_overlap"] >= LOOKALIKE_WORDS or c["near_address"]:
         kind = "lookalike"
     else:
         return None
@@ -102,6 +108,9 @@ def _evidence(location, account, c, kind):
         lines.append(f"Same phone number {location.phone}")
     if c["admin"]:
         lines.append(f"Website administrator {location.administrator} is a contact on this CRM account")
+    if kind == "identity" and not (c["phone"] or c["admin"]):
+        lines.append("Matched without a street, phone or administrator match: the account already sits under this "
+                     "operator with the same name in the same city. Check the address before approving.")
     lines.append(f"Name similarity {int(c['name_sim'] * 100)}%: website '{location.name}' vs CRM '{account['name']}'")
     if kind == "lookalike":
         lines.append(f"Ruled out: a similar name is not enough without a matching address (CRM address: {crm_addr})")
@@ -117,6 +126,9 @@ def survivor_rank(candidate, operator_parent_id, contact_count):
     4. phone matches the website
     5. the website's administrator is a contact on it
     6. has more contacts
+       then: a record with no parent before a record under ANOTHER operator. Records under
+       another operator are that owner's old entries; everywhere else they are the copies
+       that get retired, so the same holds here.
     7. already carries the website name
     8. last resort so re-runs never flip the choice: lowest account id
        (when it comes to this, the proposal is marked medium confidence)
@@ -129,6 +141,7 @@ def survivor_rank(candidate, operator_parent_id, contact_count):
         not c["phone"],
         not c["admin"],
         -contact_count,
+        bool(a["parent_id"]) and a["parent_id"] != operator_parent_id,
         c["name_sim"] < NAME_SAME,
         a["account_id"],
     )
@@ -149,7 +162,7 @@ def match_all(locations, accounts, contacts, operator_parent_id):
     for location in locations:
         matches, lookalikes = [], []
         for account in live:
-            candidate = compare(location, account, contacts_by_account.get(account["account_id"], []))
+            candidate = compare(location, account, contacts_by_account.get(account["account_id"], []), operator_parent_id)
             if candidate is None:
                 continue
             (lookalikes if candidate.kind == "lookalike" else matches).append(candidate)
@@ -159,7 +172,7 @@ def match_all(locations, accounts, contacts, operator_parent_id):
 
         matches.sort(key=rank)
         tie = len(matches) > 1 and rank(matches[0])[:-1] == rank(matches[1])[:-1]
-        lookalikes.sort(key=lambda cand: (-cand.checks["name_sim"], cand.account["account_id"]))
+        lookalikes.sort(key=lambda cand: (not cand.checks["near_address"], -cand.checks["name_sim"], cand.account["account_id"]))
         results.append(LocationMatch(location, matches, lookalikes[:3], tie))
         matched_ids.update(cand.account["account_id"] for cand in matches)
 

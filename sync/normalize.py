@@ -10,6 +10,8 @@ STREET_WORDS = {
     "street": "st", "road": "rd", "avenue": "ave", "av": "ave", "drive": "dr",
     "boulevard": "blvd", "lane": "ln", "court": "ct", "place": "pl",
     "pike": "pk", "highway": "hwy", "parkway": "pkwy", "circle": "cir",
+    "trail": "trl", "terrace": "ter", "square": "sq", "route": "rte", "rt": "rte",
+    "heights": "hts", "mount": "mt", "fort": "ft", "first": "1st", "second": "2nd", "third": "3rd",
     "north": "n", "south": "s", "east": "e", "west": "w",
     "northwest": "nw", "northeast": "ne", "southwest": "sw", "southeast": "se",
     "saint": "st",
@@ -32,8 +34,17 @@ def _words(text):
     return re.sub(r"[^a-z0-9& ]+", " ", (text or "").lower()).split()
 
 
+# A unit inside the building is not part of the building's identity.
+UNIT_WORDS = {"ste", "suite", "unit", "apt", "bldg", "building", "floor", "fl", "rm", "room"}
+
+
 def norm_street(street):
-    return " ".join(STREET_WORDS.get(w, w) for w in _words(street))
+    words = _words(re.sub(r"#\s*\w+", " ", street or ""))
+    for i, word in enumerate(words):
+        if word in UNIT_WORDS and i > 1:
+            words = words[:i]
+            break
+    return " ".join(STREET_WORDS.get(w, w) for w in words)
 
 
 def norm_name(name):
@@ -41,13 +52,25 @@ def norm_name(name):
     return " ".join(NAME_WORDS.get(w, w) for w in _words(text))
 
 
+CITY_WORDS = {"saint": "st", "mount": "mt", "fort": "ft"}
+
+
 def norm_city(city):
-    return " ".join(_words(city))
+    return " ".join(CITY_WORDS.get(w, w) for w in _words(city))
+
+
+def house_number(street):
+    """Leading number of a street address ('3313 Wilmington Pike Ste B' -> '3313')."""
+    words = _words(street)
+    return words[0] if words and words[0][:1].isdigit() else ""
 
 
 def norm_phone(phone):
-    digits = re.sub(r"\D", "", phone or "")
-    return digits[-10:] if len(digits) >= 10 else ""
+    main = re.split(r"(?i)\b(?:x|ext\.?)\s*\d+\s*$", phone or "")[0]  # drop an extension
+    digits = re.sub(r"\D", "", main)
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    return digits if len(digits) == 10 else ""
 
 
 def norm_zip(zip_code):
@@ -55,7 +78,7 @@ def norm_zip(zip_code):
 
 
 def is_po_box(street):
-    return bool(re.match(r"\s*p\.?\s*o\.?\s*box\b", (street or "").lower()))
+    return bool(re.search(r"\b(p\.?\s*o\.?\s*box|post\s+office\s+box|pob)\b", (street or "").lower()))
 
 
 def name_similarity(a, b):

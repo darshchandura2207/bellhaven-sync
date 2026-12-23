@@ -49,13 +49,21 @@ class CRM:
 
     # ---- reads -----------------------------------------------------------
     def _list(self, path, params=None):
-        items, page = [], 1
+        items, seen, page = [], set(), 1
+        id_key = "contact_id" if "contact" in path else "account_id"
         while True:
             data = self._request("GET", path, params={**(params or {}), "page": page, "page_size": 100}).json()
-            items.extend(data["data"])
-            if not data["data"] or len(items) >= data.get("total", 0):
-                return items
+            fresh = [row for row in data["data"] if row[id_key] not in seen]
+            seen.update(row[id_key] for row in fresh)
+            items.extend(fresh)
+            total = data.get("total")
+            if not fresh or len(data["data"]) < 100 or (total is not None and len(items) >= total):
+                break
             page += 1
+        # A short read would look like "these accounts do not exist" and lead to duplicate creates.
+        if total is not None and len(items) < total:
+            raise CRMError(f"GET {path} returned {len(items)} of {total} rows")
+        return items
 
     def list_accounts(self, **filters):
         return self._list("/accounts", filters)

@@ -1,9 +1,16 @@
-# Daily Bellhaven sync. Not live: included to show the schedule configuration.
+# Daily Bellhaven sync as a GitHub Actions workflow. Not live.
 #
 # The run only READS the CRM and queues proposals. It never writes.
-# Decisions (approved / rejected) live in data/sync.db, so that file has to
-# survive between runs. Here it is carried over with the Actions cache; in
-# production it would be a small shared database that the review app also uses.
+#
+# Important: reviewer decisions (approved / rejected) live in sync.db. The job
+# and the review app must use the SAME file, or a rejected proposal would come
+# back the next day. So this runs on a self-hosted runner on the machine that
+# hosts the review app, with SYNC_DB pointing at a path outside the checkout.
+# A GitHub-hosted runner would start from an empty database every day and
+# could not meet that rule.
+#
+# The job is skipped unless the repository variable SYNC_ENABLED is 'true',
+# so pushing this file does not start anything.
 
 name: Daily Bellhaven sync
 
@@ -18,44 +25,24 @@ concurrency:
 
 jobs:
   sync:
-    runs-on: ubuntu-latest
+    if: vars.SYNC_ENABLED == 'true'
+    runs-on: [self-hosted, bellhaven-sync]
     timeout-minutes: 10
+    env:
+      SYNC_DB: /var/lib/bellhaven-sync/sync.db   # the review app uses this same file
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
 
       - run: pip install -r requirements.txt
 
       - name: Tests (matching rules and the billing SOP) must pass before touching real data
         run: python -m pytest -q
 
-      - name: Restore decisions from the previous run
-        uses: actions/cache/restore@v4
-        with:
-          path: data/sync.db
-          key: sync-db-${{ github.run_id }}
-          restore-keys: sync-db-
-
       - name: Scrape, match, queue proposals
         env:
           CRM_TOKEN: ${{ secrets.CRM_TOKEN }}
         run: python run_pipeline.py
-
-      - name: Save decisions for the next run
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: data/sync.db
-          key: sync-db-${{ github.run_id }}
-
-      - name: Keep a copy of the queue for the reviewer
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sync-db
-          path: data/sync.db
-          retention-days: 30
